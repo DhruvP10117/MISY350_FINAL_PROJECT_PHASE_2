@@ -1,10 +1,16 @@
 import streamlit as st
 from datetime import datetime, timedelta
 from service_layer import authenticate_user, register_user, User, Appointment, validate_email, validate_password, hash_password, logout_user
-from data_layer import load_appointments, save_appointments, get_appointments_by_doctor, get_appointments_by_patient, get_available_slots, update_appointment, delete_appointment, add_appointment
+from data_layer import (
+    load_appointments, save_appointments, get_appointments_by_doctor, 
+    get_appointments_by_patient, get_available_slots, update_appointment, 
+    delete_appointment, add_appointment, add_available_slot, delete_available_slot,
+    get_all_available_slots_by_doctor, get_analytics_data, load_available_slots, book_available_slot
+)
 from ai_assistant import AIChatAssistant
 import json
 import uuid
+import pandas as pd
 
 def render_login_page():
     """Render the login page"""
@@ -89,38 +95,116 @@ def render_doctor_dashboard():
     st.subheader("👨‍⚕️ Doctor Dashboard")
     
     # Tabs for different sections
-    tab1, tab2, tab3, tab4 = st.tabs(["📅 Manage Schedule", "📋 Appointments", "💬 AI Assistant", "Settings"])
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 Analytics", "📅 Manage Schedule", "📋 Appointments", "💬 AI Assistant", "Settings"])
     
     with tab1:
+        st.write("### 📊 Dashboard Analytics & Insights")
+        analytics = get_analytics_data(st.session_state.user_email)
+        
+        # Key metrics in columns
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric("Total Appointments", analytics["total_appointments"])
+        
+        with col2:
+            st.metric("Scheduled", analytics["scheduled"], delta=f"{analytics['scheduled']}")
+        
+        with col3:
+            st.metric("Completed", analytics["completed"], delta=f"{analytics['completion_rate']}%")
+        
+        with col4:
+            st.metric("Cancellation Rate", f"{analytics['cancellation_rate']}%")
+        
+        st.divider()
+        
+        # Additional insights
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.info(f"**No-Show Rate:** {analytics['no_show_rate']}%\n\nCancelled: {analytics['cancelled']}")
+        
+        with col2:
+            st.success(f"**Completion Rate:** {analytics['completion_rate']}%\n\nCompleted: {analytics['completed']}")
+        
+        with col3:
+            st.warning(f"**Currently Scheduled:** {analytics['scheduled']}\n\nUpcoming appointments")
+        
+        st.divider()
+        
+        # Appointment breakdown chart
+        st.write("### Appointment Status Breakdown")
+        breakdown_data = {
+            "Scheduled": analytics["scheduled"],
+            "Completed": analytics["completed"],
+            "Cancelled": analytics["cancelled"],
+            "No-Show": analytics["no_show"]
+        }
+        
+        # Create a simple bar chart representation
+        df = pd.DataFrame(list(breakdown_data.items()), columns=['Status', 'Count'])
+        st.bar_chart(df.set_index('Status'))
+    
+    with tab2:
         st.write("### Create Available Time Slots")
         
-        col1, col2 = st.columns(2)
+        col1, col2, col3 = st.columns(3)
         with col1:
             slot_date = st.date_input("Select Date", min_value=datetime.now().date())
         
         with col2:
             slot_time = st.time_input("Select Time")
         
+        with col3:
+            duration = st.selectbox("Duration (mins)", [15, 30, 45, 60])
+        
         if st.button("Add Available Slot", use_container_width=True, key="add_slot"):
-            # Create a placeholder appointment for availability
-            appointment = Appointment(
-                str(uuid.uuid4()),
-                st.session_state.user_email,
-                "AVAILABLE",
-                slot_date.strftime("%Y-%m-%d"),
-                slot_time.strftime("%H:%M"),
-                "Available Slot",
-                "Available"
-            )
-            add_appointment(appointment.to_dict())
+            slot = {
+                "id": str(uuid.uuid4()),
+                "doctor_email": st.session_state.user_email,
+                "date": slot_date.strftime("%Y-%m-%d"),
+                "time": slot_time.strftime("%H:%M"),
+                "duration": duration,
+                "is_available": True,
+                "created_at": str(datetime.now())
+            }
+            add_available_slot(slot)
             st.success("✅ Time slot created!")
             st.rerun()
+        
+        st.divider()
+        
+        # Display all available slots
+        st.write("### Your Available Slots")
+        all_slots = get_all_available_slots_by_doctor(st.session_state.user_email)
+        
+        if all_slots:
+            available_slots = [s for s in all_slots if s.get("is_available")]
+            booked_slots = [s for s in all_slots if not s.get("is_available")]
+            
+            if available_slots:
+                st.write("**Available for Booking:**")
+                for slot in available_slots:
+                    col1, col2 = st.columns([4, 1])
+                    with col1:
+                        st.write(f"📅 {slot['date']} at {slot['time']} ({slot.get('duration', 30)} mins)")
+                    with col2:
+                        if st.button("Remove", key=f"remove_slot_{slot['id']}"):
+                            delete_available_slot(slot['id'])
+                            st.success("Slot removed!")
+                            st.rerun()
+            
+            if booked_slots:
+                st.write("**Already Booked:**")
+                for slot in booked_slots:
+                    st.success(f"✓ {slot['date']} at {slot['time']} - Booked by {slot.get('booked_by', 'Patient')}")
+        else:
+            st.info("No time slots created yet.")
     
-    with tab2:
+    with tab3:
         st.write("### Your Appointments")
         
         appointments = get_appointments_by_doctor(st.session_state.user_email)
-        appointments = [apt for apt in appointments if apt.get("status") != "Available"]
         
         if appointments:
             for apt in appointments:
@@ -156,11 +240,162 @@ def render_doctor_dashboard():
         else:
             st.info("No appointments yet.")
     
-    with tab3:
+    with tab4:
         st.write("### Clinic Assistant AI")
         render_ai_assistant()
     
+    with tab5:
+        st.write("### Settings")
+        st.write(f"**Email:** {st.session_state.user_email}")
+        st.write(f"**Role:** {st.session_state.user_role}")
+        st.write("### 📊 Dashboard Analytics & Insights")
+        analytics = get_analytics_data(st.session_state.user_email)
+        
+        # Key metrics in columns
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric("Total Appointments", analytics["total_appointments"])
+        
+        with col2:
+            st.metric("Scheduled", analytics["scheduled"], delta=f"{analytics['scheduled']}")
+        
+        with col3:
+            st.metric("Completed", analytics["completed"], delta=f"{analytics['completion_rate']}%")
+        
+        with col4:
+            st.metric("Cancellation Rate", f"{analytics['cancellation_rate']}%")
+        
+        st.divider()
+        
+        # Additional insights
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.info(f"**No-Show Rate:** {analytics['no_show_rate']}%\n\nCancelled: {analytics['cancelled']}")
+        
+        with col2:
+            st.success(f"**Completion Rate:** {analytics['completion_rate']}%\n\nCompleted: {analytics['completed']}")
+        
+        with col3:
+            st.warning(f"**Currently Scheduled:** {analytics['scheduled']}\n\nUpcoming appointments")
+        
+        st.divider()
+        
+        # Appointment breakdown chart
+        st.write("### Appointment Status Breakdown")
+        breakdown_data = {
+            "Scheduled": analytics["scheduled"],
+            "Completed": analytics["completed"],
+            "Cancelled": analytics["cancelled"],
+            "No-Show": analytics["no_show"]
+        }
+        
+        # Create a simple bar chart representation
+        import pandas as pd
+        df = pd.DataFrame(list(breakdown_data.items()), columns=['Status', 'Count'])
+        st.bar_chart(df.set_index('Status'))
+    
+    with tab2:
+        st.write("### Create Available Time Slots")
+        
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            slot_date = st.date_input("Select Date", min_value=datetime.now().date())
+        
+        with col2:
+            slot_time = st.time_input("Select Time")
+        
+        with col3:
+            duration = st.selectbox("Duration (mins)", [15, 30, 45, 60])
+        
+        if st.button("Add Available Slot", use_container_width=True, key="add_slot"):
+            slot = {
+                "id": str(uuid.uuid4()),
+                "doctor_email": st.session_state.user_email,
+                "date": slot_date.strftime("%Y-%m-%d"),
+                "time": slot_time.strftime("%H:%M"),
+                "duration": duration,
+                "is_available": True,
+                "created_at": str(datetime.now())
+            }
+            add_available_slot(slot)
+            st.success("✅ Time slot created!")
+            st.rerun()
+        
+        st.divider()
+        
+        # Display all available slots
+        st.write("### Your Available Slots")
+        all_slots = get_all_available_slots_by_doctor(st.session_state.user_email)
+        
+        if all_slots:
+            available_slots = [s for s in all_slots if s.get("is_available")]
+            booked_slots = [s for s in all_slots if not s.get("is_available")]
+            
+            if available_slots:
+                st.write("**Available for Booking:**")
+                for slot in available_slots:
+                    col1, col2 = st.columns([4, 1])
+                    with col1:
+                        st.write(f"📅 {slot['date']} at {slot['time']} ({slot.get('duration', 30)} mins)")
+                    with col2:
+                        if st.button("Remove", key=f"remove_slot_{slot['id']}"):
+                            delete_available_slot(slot['id'])
+                            st.success("Slot removed!")
+                            st.rerun()
+            
+            if booked_slots:
+                st.write("**Already Booked:**")
+                for slot in booked_slots:
+                    st.success(f"✓ {slot['date']} at {slot['time']} - Booked by {slot.get('booked_by', 'Patient')}")
+        else:
+            st.info("No time slots created yet.")
+    
+    with tab3:
+        st.write("### Your Appointments")
+        
+        appointments = get_appointments_by_doctor(st.session_state.user_email)
+        
+        if appointments:
+            for apt in appointments:
+                with st.container():
+                    col1, col2, col3 = st.columns([2, 1, 1])
+                    
+                    with col1:
+                        st.write(f"**Patient:** {apt.get('patient_email')}")
+                        st.write(f"**Date:** {apt.get('date')} at {apt.get('time')}")
+                        st.write(f"**Reason:** {apt.get('reason')}")
+                        if apt.get('ai_notes'):
+                            st.info(f"**AI Notes:** {apt.get('ai_notes')}")
+                    
+                    with col2:
+                        status = st.selectbox(
+                            "Status",
+                            ["Scheduled", "Completed", "No-Show", "Cancelled"],
+                            index=["Scheduled", "Completed", "No-Show", "Cancelled"].index(apt.get("status", "Scheduled")),
+                            key=f"status_{apt.get('id')}"
+                        )
+                        if status != apt.get("status"):
+                            update_appointment(apt.get("id"), {"status": status})
+                            st.success("Updated!")
+                            st.rerun()
+                    
+                    with col3:
+                        if st.button("Delete", key=f"delete_{apt.get('id')}"):
+                            delete_appointment(apt.get("id"))
+                            st.success("Deleted!")
+                            st.rerun()
+                    
+                    st.divider()
+        else:
+            st.info("No appointments yet.")
+    
     with tab4:
+        st.write("### Clinic Assistant AI")
+        render_ai_assistant()
+    
+    with tab5:
         st.write("### Settings")
         st.write(f"**Email:** {st.session_state.user_email}")
         st.write(f"**Role:** {st.session_state.user_role}")
@@ -177,38 +412,56 @@ def render_patient_dashboard():
         col1, col2 = st.columns(2)
         
         with col1:
-            appointment_date = st.date_input("Select Date", min_value=datetime.now().date(), key="book_date")
-        
-        with col2:
             # Get available doctors (simplified - in real app would load from users)
             doctors = ["doctor@clinic.com"]
             selected_doctor = st.selectbox("Select Doctor", doctors, key="book_doctor")
         
-        # Get available slots
+        with col2:
+            appointment_date = st.date_input("Select Date", min_value=datetime.now().date(), key="book_date")
+        
+        # Get available slots for the selected doctor and date
         available_slots = get_available_slots(selected_doctor, appointment_date.strftime("%Y-%m-%d"))
         
         if available_slots:
-            selected_time = st.selectbox("Select Time", available_slots, key="book_time")
-            reason = st.text_area("Reason for Visit", key="book_reason")
+            st.success(f"✓ Found {len(available_slots)} available slot(s)")
+            
+            # Format slots for display
+            slot_options = [f"{slot['time']} ({slot.get('duration', 30)} mins)" for slot in available_slots]
+            selected_slot_idx = st.selectbox("Select Time Slot", range(len(slot_options)), 
+                                            format_func=lambda x: slot_options[x], key="book_time")
+            
+            reason = st.text_area("Reason for Visit", key="book_reason", placeholder="Describe your symptoms or reason for the visit")
             
             if st.button("Book Appointment", use_container_width=True, key="book_btn"):
                 if reason:
+                    selected_slot = available_slots[selected_slot_idx]
+                    
+                    # Create appointment
                     appointment = Appointment(
                         str(uuid.uuid4()),
                         selected_doctor,
                         st.session_state.user_email,
                         appointment_date.strftime("%Y-%m-%d"),
-                        selected_time,
+                        selected_slot['time'],
                         reason,
                         "Scheduled"
                     )
                     add_appointment(appointment.to_dict())
+                    
+                    # Mark slot as booked
+                    from data_layer import book_available_slot
+                    book_available_slot(selected_slot['id'], st.session_state.user_email)
+                    
                     st.success("✅ Appointment booked successfully!")
+                    st.balloons()
                     st.rerun()
                 else:
                     st.error("Please enter a reason for your visit.")
         else:
-            st.warning("No available slots on this date. Please select another date.")
+            st.warning("❌ No available slots on this date. Please select another date or doctor.")
+            
+            # Show next available dates
+            st.info("**Tip:** Try selecting a different date to find available appointments.")
     
     with tab2:
         st.write("### Your Appointments")
@@ -216,36 +469,51 @@ def render_patient_dashboard():
         appointments = get_appointments_by_patient(st.session_state.user_email)
         
         if appointments:
-            for apt in appointments:
-                with st.container():
-                    col1, col2 = st.columns([3, 1])
-                    
-                    with col1:
-                        st.write(f"**Doctor:** {apt.get('doctor_email')}")
-                        st.write(f"**Date:** {apt.get('date')} at {apt.get('time')}")
-                        st.write(f"**Reason:** {apt.get('reason')}")
+            # Filter appointments by status for better organization
+            scheduled = [a for a in appointments if a.get("status") == "Scheduled"]
+            completed = [a for a in appointments if a.get("status") == "Completed"]
+            cancelled = [a for a in appointments if a.get("status") == "Cancelled"]
+            
+            if scheduled:
+                st.write("#### 📅 Upcoming Appointments")
+                for apt in scheduled:
+                    with st.container():
+                        col1, col2 = st.columns([3, 1])
                         
-                        # Status badge
-                        status = apt.get("status", "Scheduled")
-                        if status == "Scheduled":
-                            st.info(f"Status: {status}")
-                        elif status == "Completed":
-                            st.success(f"Status: {status}")
-                        elif status == "Cancelled":
-                            st.error(f"Status: {status}")
-                        else:
-                            st.warning(f"Status: {status}")
-                    
-                    with col2:
-                        if apt.get("status") == "Scheduled":
+                        with col1:
+                            st.write(f"**Doctor:** {apt.get('doctor_email')}")
+                            st.write(f"**Date & Time:** {apt.get('date')} at {apt.get('time')}")
+                            st.write(f"**Reason:** {apt.get('reason')}")
+                            st.info(f"Status: Scheduled")
+                        
+                        with col2:
                             if st.button("Cancel", key=f"cancel_{apt.get('id')}"):
                                 update_appointment(apt.get("id"), {"status": "Cancelled"})
                                 st.success("Appointment cancelled!")
                                 st.rerun()
-                    
-                    st.divider()
+                        
+                        st.divider()
+            
+            if completed:
+                st.write("#### ✅ Completed Appointments")
+                for apt in completed:
+                    with st.container():
+                        st.write(f"**Doctor:** {apt.get('doctor_email')}")
+                        st.write(f"**Date & Time:** {apt.get('date')} at {apt.get('time')}")
+                        st.write(f"**Reason:** {apt.get('reason')}")
+                        st.success(f"Status: Completed")
+                        st.divider()
+            
+            if cancelled:
+                st.write("#### ❌ Cancelled Appointments")
+                for apt in cancelled:
+                    with st.container():
+                        st.write(f"**Doctor:** {apt.get('doctor_email')}")
+                        st.write(f"**Date & Time:** {apt.get('date')} at {apt.get('time')}")
+                        st.error(f"Status: Cancelled")
+                        st.divider()
         else:
-            st.info("You have no appointments yet.")
+            st.info("You have no appointments yet. Book one from the 'Book Appointment' tab!")
     
     with tab3:
         st.write("### Pre-Visit Chat with AI")
